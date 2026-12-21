@@ -1,0 +1,53 @@
+# PropAxis — strict product rules
+
+PropAxis is an Indian property-rent ledger for owners and tenants. Follow these rules on every screen, component, and copy change. Do not invent a second theme, a second currency, or a parallel navigation model.
+
+## Theme
+
+- Primary Slate Blue: `#2B4C7E`
+- Background: `#F4F6F9`
+- Card: `#FFFFFF`
+- Paid Green: `#2E7D32`
+- Unpaid Red: `#D32F2F`
+- Pending Amber: `#ED6C02`
+- Text on primary is white. Body text is `#1A2332`. Muted text is `#5C6B80`.
+- Cards are white, 16px radius, light shadow. Screen background is never pure white.
+- Status colours are semantic: green only for paid, red only for unpaid or access denied, amber only for pending or awaiting approval.
+- Currency is always ₹ with Indian grouping (`en-IN`), for example ₹1,08,000. Never use `$`, `Rs.`, or Western grouping (`108,000`).
+- Dates and times use India locale and Asia/Kolkata.
+
+## Screen 0 — Entry Door
+
+- One input only, placeholder exactly: `Enter Registered Mobile Number or Email`.
+- Primary action: `Send OTP`.
+- Secondary action: `Register as Property Owner`.
+- Known owner, shop-tenant, and home-tenant contacts enter the matching POV after OTP.
+- A mobile or email that is not assigned to any shop or home shows a red lock card with this exact copy: `Access Restricted: Number not assigned to any shop or home. Ask your property owner to add your official contact first.`
+- The login screen always shows three quick demo switches that enter the views immediately, without OTP: `Demo Owner`, `Demo Shop Tenant`, `Demo Shared Home Tenant`.
+
+## Owner POV
+
+- Top header: owner name, notification bell, biometric vault shortcut.
+- Dashboard: Collected vs Pending summary card; filters `All`, `Shops`, `Homes`, `Unpaid`, `Vacant`; property cards.
+- A paid card shows the paid timestamp. An unpaid card shows `Mark Paid` and `Remind`.
+- Expanding `+` FAB with exactly three actions: `Add Property`, `Log EB Bill`, `Record Expense`.
+- Property Detail has exactly four sub-tabs:
+  1. `Rent & EB`
+  2. `Tenant & Advance` — Shared Homes show a multi-occupant list. A shared home is one rent unit, not three separate properties.
+  3. `Biometric-Locked Vault` — PAN, Aadhaar, and GST stay masked until biometric unlock. E-Stamp agreement PDF keeps a 4-inch blank top margin for the stamp certificate.
+  4. `Chat & Issues`
+- Bottom tabs, exactly four: `Dashboard`, `Expenses & Tax CA Ledger`, `Approvals` (UPI UTR and phone-change requests), `Profile & Vault` (UPI QR and HRA PAN toggle).
+
+## Tenant POV — adaptive
+
+- Shop tenant: Shop GST, commercial rent + EB, direct UPI pay + UTR upload, rent slips, biometric-locked docs, chat & issues, and a `Report Issue` FAB.
+- Home tenant: Single homes and shared homes use the same screen. The home is one unit with a co-occupants list. Include HRA rent slips, biometric-locked docs, chat & issues, and `Request Phone Change`.
+- Do not show owner-only actions (Mark Paid, CA ledger, approvals inbox, add property) inside a tenant POV.
+
+## Behaviour
+
+- Prefer realistic Chennai / Indian mock data when a backend is not configured.
+- Biometric vaults use `expo-local-authentication`. If the device has no biometric, offer a clearly labelled demo PIN rather than leaving the vault dead.
+- UTR uploads use `expo-image-picker`. Agreement PDFs use `expo-print` and `expo-sharing`.
+- Persist session and ledger edits with AsyncStorage. `@supabase/supabase-js` is the cloud client when `EXPO_PUBLIC_SUPABASE_URL` and `EXPO_PUBLIC_SUPABASE_ANON_KEY` exist; otherwise stay on the on-device mock ledger.
+- Keep every control that is visible tappable, including filters, FABs, tabs, slips, and approval actions.
