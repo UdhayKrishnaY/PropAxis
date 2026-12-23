@@ -3,7 +3,7 @@ import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { FileText, Fingerprint, Lock, Send } from 'lucide-react-native';
 
 import { formatINR, formatWhen, maskAadhaar, maskGst, maskPan, phoneDisplay } from './format';
-import { shareAgreement } from './pdf';
+import { shareAgreement, shareRentSlipPdf } from './pdf';
 import { statusLabel } from './selectors';
 import { useApp } from './store';
 import { theme } from './theme';
@@ -101,8 +101,22 @@ export function SlipList({ property, onOpen }: { property: Property; onOpen: (sl
 }
 
 export function SlipSheetBody({ slip, property }: { slip: RentSlip; property: Property }) {
-  const { ledger } = useApp();
+  const { ledger, showToast } = useApp();
+  const [busy, setBusy] = useState(false);
   const showPan = ledger.hraPanOnSlips && slip.hra;
+
+  async function onSharePdf() {
+    setBusy(true);
+    try {
+      await shareRentSlipPdf(slip, property, ledger);
+      showToast('Rent slip PDF is ready to share.');
+    } catch {
+      showToast('Could not create the rent slip PDF on this device.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
   return (
     <View style={styles.stack}>
       <Text style={styles.kicker}>{ledger.owner.firm}</Text>
@@ -122,6 +136,11 @@ export function SlipSheetBody({ slip, property }: { slip: RentSlip; property: Pr
       <Text style={styles.body}>
         {showPan ? `Owner PAN for HRA: ${ledger.owner.pan}` : slip.hra ? 'Owner PAN is withheld on this HRA slip.' : 'PAN is not printed on commercial slips.'}
       </Text>
+      <PrimaryButton
+        label={busy ? 'Preparing PDF…' : 'Share Slip as PDF'}
+        disabled={busy}
+        onPress={() => void onSharePdf()}
+      />
     </View>
   );
 }

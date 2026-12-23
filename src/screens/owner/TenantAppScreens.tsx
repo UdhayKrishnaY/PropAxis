@@ -1,13 +1,27 @@
-import { useState } from 'react';
-import { Linking, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { useEffect, useState } from 'react';
+import { Linking, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import { Archive, Eye, FileText, LogOut, ShieldCheck } from 'lucide-react-native';
 
-import { formatINR, phoneDisplay } from '../../format';
-import { ChatIssues, SlipList, SlipSheetBody, VaultPanel, moneyLine } from '../../panes';
+import { formatINR, formatWhen, phoneDisplay } from '../../format';
+import { ChatIssues, SlipList, SlipSheetBody, moneyLine } from '../../panes';
 import { useApp } from '../../store';
 import { theme } from '../../theme';
-import type { RentSlip } from '../../types';
+import type { Property, RentSlip } from '../../types';
 import { Card, FabMenu, Field, PrimaryButton, Screen, SecondaryButton, Sheet, StatusPill, UpiQr } from '../../ui';
+import { useVaultGate } from '../../vault';
+
+const CHAT_ARCHIVE_KEY = '@propaxis_chat_archives';
+
+type ArchivedChatEntry = {
+  id: string;
+  propertyId: string;
+  occupantId: string;
+  occupantName: string;
+  archivedAt: string;
+  messages: Property['messages'];
+};
 
 function useTenantContext() {
   const { ledger, session } = useApp();
@@ -18,18 +32,45 @@ function useTenantContext() {
 
 export function TenantUnitScreen() {
   const insets = useSafeAreaInsets();
-  const { ledger, property, occupant } = useTenantContext();
-  const { submitUtr, addIssue, showToast } = useApp();
+  const { ledger, session, property, occupant } = useTenantContext();
+  const { submitUtr, addIssue, signOut, showToast } = useApp();
+  const gate = useVaultGate();
 
   const [payOpen, setPayOpen] = useState(false);
   const [utr, setUtr] = useState('');
   const [issueOpen, setIssueOpen] = useState(false);
   const [issueTitle, setIssueTitle] = useState('');
   const [issueDetail, setIssueDetail] = useState('');
+  const [agreementOpen, setAgreementOpen] = useState(false);
 
   if (!property) return null;
+
+  const propMeta = property as typeof property & {
+    renewalDueDate?: string;
+    renewalHikeRate?: string;
+    agreementDocRef?: string;
+  };
+  const occMeta = occupant as (typeof occupant & {
+    leaseEndDate?: string;
+    renewalHikeRate?: string;
+    agreementUri?: string;
+  }) | undefined;
+
+  const tenantName = session?.name ?? occupant?.name ?? 'Tenant';
   const totalDue = property.rent + property.ebAmount;
   const upiUrl = `upi://pay?pa=${encodeURIComponent(ledger.owner.upi)}&pn=${encodeURIComponent(ledger.owner.name)}&am=${totalDue}&cu=INR`;
+
+  const renewalDate = occMeta?.leaseEndDate ?? propMeta.renewalDueDate ?? '2027-11-30';
+  const hikeRate = occMeta?.renewalHikeRate ?? propMeta.renewalHikeRate ?? '5% per annum';
+  const agreementRef = occMeta?.agreementUri ?? propMeta.agreementDocRef ?? 'TN-4IN-ESTAMP-SHOP-AGREEMENT.pdf';
+
+  async function openAgreementWithAuth() {
+    const ok = await gate.request();
+    if (ok) {
+      setAgreementOpen(true);
+      showToast('Vault unlocked — rental agreement ready.');
+    }
+  }
 
   function handleUtrSubmit() {
     if (utr.trim().length < 6) {
@@ -68,17 +109,29 @@ export function TenantUnitScreen() {
   return (
     <Screen>
       <View style={[styles.header, { paddingTop: insets.top + 12 }]}>
-        <Text style={styles.headerTitle}>{property.name}</Text>
-        <Text style={styles.headerSub}>
-          {property.kind === 'shop' && property.gstin
-            ? `Shop GST: ${property.gstin}`
-            : property.kind === 'shared-home'
-            ? `Shared Home · ${property.occupants.length} Co-Occupants`
-            : property.address}
-        </Text>
+        <View style={styles.headerRow}>
+          <View style={styles.headerText}>
+            <Text style={styles.greet}>Hello</Text>
+            <Text style={styles.headerTitle}>{tenantName}</Text>
+            <Text style={styles.headerSub}>Whitelisted login active · Non-GST owner receipts</Text>
+          </View>
+          <Pressable accessibilityLabel="Sign out" onPress={signOut} style={styles.signOutBtn} hitSlop={8}>
+            <LogOut color="#FFFFFF" size={16} />
+            <Text style={styles.signOutText}>Sign Out</Text>
+          </Pressable>
+        </View>
       </View>
 
       <ScrollView contentContainerStyle={styles.body}>
+        <Card style={styles.stack}>
+          <Text style={styles.kicker}>Shop Details</Text>
+          <Text style={styles.cardTitle}>{property.name}</Text>
+          <Text style={styles.bodyText}>Address: {property.address}</Text>
+          {property.kind === 'shop' && property.gstin ? (
+            <Text style={styles.meta}>Shop GST Ref: {property.gstin}</Text>
+          ) : null}
+        </Card>
+
         <Card style={styles.stack}>
           <View style={styles.row}>
             <Text style={styles.kicker}>Current Month Due</Text>
@@ -99,24 +152,61 @@ export function TenantUnitScreen() {
         </Card>
 
         <Card style={styles.stack}>
-          <Text style={styles.kicker}>Security Deposit Held by Owner</Text>
-          <Text style={styles.cardTitle}>{formatINR(property.advance)}</Text>
-          {property.kind === 'shared-home' ? (
+          <Text style={styles.kicker}>Security Deposit & Renewal</Text>
+          <View style={styles.row}>
+            <Text style={styles.bodyText}>Security Deposit Held by Owner</Text>
+            <Text style={styles.bold}>{formatINR(property.advance)}</Text>
+          </View>
+          <View style={styles.row}>
+            <Text style={styles.bodyText}>Agreement Renewal Due Date</Text>
+            <Text style={styles.bold}>{renewalDate}</Text>
+          </View>
+          <View style={styles.row}>
+            <Text style={styles.bodyText}>Rent Hike Upon Renewal</Text>
+            <Text style={styles.bold}>{hikeRate}</Text>
+          </View>
+
+          <SecondaryButton label="Quick View Rental Agreement (Auth)" onPress={() => void openAgreementWithAuth()} />
+        </Card>
+
+        {property.kind === 'shared-home' ? (
+          <Card style={styles.stack}>
+            <Text style={styles.kicker}>Shared Home Unit</Text>
             <Text style={styles.meta}>
               Co-Occupants: {property.occupants.map((o) => o.name).join(', ')}
             </Text>
-          ) : null}
-        </Card>
+          </Card>
+        ) : null}
       </ScrollView>
 
       <FabMenu
         actions={[
           {
-            label: property.kind === 'shop' ? '🔧 Report Shop Issue' : '🔧 Report Home Issue',
+            label: property.kind === 'shop' ? 'Report Shop Issue' : 'Report Home Issue',
             onPress: () => setIssueOpen(true),
           },
         ]}
       />
+
+      {gate.sheet}
+
+      <Sheet visible={agreementOpen} title="Rental Agreement" onClose={() => setAgreementOpen(false)}>
+        <Card style={styles.stack}>
+          <View style={styles.row}>
+            <ShieldCheck color={theme.primary} size={18} />
+            <Text style={styles.bold}>Authenticated Access</Text>
+          </View>
+          <View style={styles.row}>
+            <FileText color={theme.primary} size={16} />
+            <Text style={[styles.bodyText, { flex: 1 }]}>{agreementRef}</Text>
+          </View>
+          <Text style={styles.meta}>Property: {property.name}</Text>
+          <Text style={styles.meta}>Renewal Due: {renewalDate} · Hike Rate: {hikeRate}</Text>
+          <Text style={styles.meta}>
+            Prepared with 4-inch top blank margin on Page 1 for Tamil Nadu Non-Judicial E-Stamp paper.
+          </Text>
+        </Card>
+      </Sheet>
 
       <Sheet visible={payOpen} title="Pay Owner Directly via UPI" onClose={() => setPayOpen(false)}>
         <UpiQr value={upiUrl} />
@@ -148,7 +238,7 @@ export function TenantSlipsScreen() {
     <Screen>
       <View style={[styles.header, { paddingTop: insets.top + 12 }]}>
         <Text style={styles.headerTitle}>Rent Paid Slips</Text>
-        <Text style={styles.headerSub}>{property.name}</Text>
+        <Text style={styles.headerSub}>{property.name} · Non-GST Receipts</Text>
       </View>
       <ScrollView contentContainerStyle={styles.body}>
         <SlipList property={property} onOpen={(s) => setSlip(s)} />
@@ -161,87 +251,200 @@ export function TenantSlipsScreen() {
 }
 
 export function TenantDocsScreen() {
+  return <TenantChatScreen />;
+}
+
+export function TenantChatScreen() {
   const insets = useSafeAreaInsets();
   const { property, occupant } = useTenantContext();
-  const { requestPhone, signOut, showToast } = useApp();
+  const { requestPhone, showToast } = useApp();
 
   const [changeOpen, setChangeOpen] = useState(false);
   const [newPhone, setNewPhone] = useState('');
+  const [newEmail, setNewEmail] = useState(occupant?.email ?? '');
   const [reason, setReason] = useState('');
+  const [archives, setArchives] = useState<ArchivedChatEntry[]>([]);
+  const [activeMessages, setActiveMessages] = useState<Property['messages']>(property?.messages ?? []);
+
+  useEffect(() => {
+    if (!property) return;
+    const currentOccupantId = occupant?.id ?? 'default';
+    const tenantKey = `@propaxis_chat_owner_${property.id}`;
+    const liveKey = `@propaxis_chat_live_${property.id}`;
+
+    void (async () => {
+      try {
+        const [rawArchive, rawLastTenant, rawLive] = await Promise.all([
+          AsyncStorage.getItem(CHAT_ARCHIVE_KEY),
+          AsyncStorage.getItem(tenantKey),
+          AsyncStorage.getItem(liveKey),
+        ]);
+
+        const existingArchives: ArchivedChatEntry[] = rawArchive ? (JSON.parse(rawArchive) as ArchivedChatEntry[]) : [];
+        const baseLive: Property['messages'] = rawLive ? (JSON.parse(rawLive) as Property['messages']) : property.messages;
+
+        if (rawLastTenant && rawLastTenant !== currentOccupantId && baseLive.length > 0) {
+          const entry: ArchivedChatEntry = {
+            id: `arch-${Date.now()}-${rawLastTenant}`,
+            propertyId: property.id,
+            occupantId: rawLastTenant,
+            occupantName: `Moved Out Tenant (${rawLastTenant})`,
+            archivedAt: new Date().toISOString(),
+            messages: baseLive,
+          };
+          const nextArchives = [entry, ...existingArchives];
+          await Promise.all([
+            AsyncStorage.setItem(CHAT_ARCHIVE_KEY, JSON.stringify(nextArchives)),
+            AsyncStorage.setItem(liveKey, JSON.stringify([])),
+            AsyncStorage.setItem(tenantKey, currentOccupantId),
+          ]);
+          setArchives(nextArchives.filter((a) => a.propertyId === property.id));
+          setActiveMessages([]);
+          showToast('Previous tenant chat archived & reset for new tenant.');
+          return;
+        }
+
+        await AsyncStorage.setItem(tenantKey, currentOccupantId);
+        if (!rawLive && property.messages.length > 0) {
+          await AsyncStorage.setItem(liveKey, JSON.stringify(property.messages));
+        }
+        setArchives(existingArchives.filter((a) => a.propertyId === property.id));
+        setActiveMessages(baseLive);
+      } catch {
+        setActiveMessages(property.messages);
+      }
+    })();
+  }, [property?.id, occupant?.id, occupant?.name]);
+
+  useEffect(() => {
+    if (!property) return;
+    if (property.messages.length > activeMessages.length) {
+      setActiveMessages(property.messages);
+      void AsyncStorage.setItem(`@propaxis_chat_live_${property.id}`, JSON.stringify(property.messages)).catch(
+        () => undefined
+      );
+    }
+  }, [property?.id, property?.messages.length]);
 
   if (!property) return null;
 
-  function submitPhoneChange() {
-    if (newPhone.trim().length < 10 || !occupant) {
-      showToast('Enter a valid 10-digit new phone number.');
+  const scopedProperty: Property = {
+    ...property,
+    messages: activeMessages,
+  };
+
+  function submitContactChange() {
+    const cleanPhone = newPhone.replace(/\D/g, '').slice(-10);
+    const cleanEmail = newEmail.trim().toLowerCase();
+    if (!/^\d{10}$/.test(cleanPhone) && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      showToast('Enter a valid 10-digit phone number or email.');
       return;
     }
+    if (!occupant) return;
+
     requestPhone({
       propertyId: property.id,
       occupantId: occupant.id,
-      newPhone: newPhone.trim(),
-      reason: reason.trim() || 'Number update requested',
+      newPhone: cleanPhone || occupant.phone,
+      reason: reason.trim() || (cleanEmail ? `Email update: ${cleanEmail}` : 'Number update requested'),
     });
     setNewPhone('');
     setReason('');
     setChangeOpen(false);
-    showToast('Phone change request sent to owner for approval.');
+    showToast('Contact change request sent to owner in approvals.');
   }
 
   return (
     <Screen>
       <View style={[styles.header, { paddingTop: insets.top + 12 }]}>
-        <Text style={styles.headerTitle}>Locked Docs & Profile</Text>
-        <Text style={styles.headerSub}>{occupant?.name}</Text>
-      </View>
-
-      <ScrollView contentContainerStyle={styles.body}>
-        <VaultPanel property={property} />
-
-        <Card style={styles.stack}>
-          <Text style={styles.kicker}>Official Login Contact</Text>
-          <Text style={styles.bodyText}>Registered Phone: {phoneDisplay(occupant?.phone ?? '')}</Text>
-          <Text style={styles.meta}>Number changes require property owner approval.</Text>
-          <SecondaryButton label="Request Phone Number Change" onPress={() => setChangeOpen(true)} />
-        </Card>
-
-        <SecondaryButton label="Sign Out" onPress={signOut} />
-      </ScrollView>
-
-      <Sheet visible={changeOpen} title="Request Phone Number Change" onClose={() => setChangeOpen(false)}>
-        <Field label="New 10-Digit Mobile Number" value={newPhone} onChangeText={setNewPhone} keyboardType="phone-pad" />
-        <Field label="Reason" value={reason} onChangeText={setReason} placeholder="e.g. Lost SIM / New connection" />
-        <PrimaryButton label="Send Request to Owner" onPress={submitPhoneChange} />
-      </Sheet>
-    </Screen>
-  );
-}
-
-export function TenantChatScreen() {
-  const insets = useSafeAreaInsets();
-  const { property } = useTenantContext();
-
-  if (!property) return null;
-
-  return (
-    <Screen>
-      <View style={[styles.header, { paddingTop: insets.top + 12 }]}>
-        <Text style={styles.headerTitle}>Owner Chat & Issues</Text>
+        <Text style={styles.headerTitle}>Chat & Action</Text>
         <Text style={styles.headerSub}>{property.name}</Text>
       </View>
       <ScrollView contentContainerStyle={styles.body}>
-        <ChatIssues property={property} />
+        <ChatIssues property={scopedProperty} />
+
+        <View style={styles.actionGap}>
+          <Card style={styles.stack}>
+            <View style={styles.row}>
+              <Text style={styles.kicker}>Contact Change Action</Text>
+              <Eye color={theme.primary} size={16} />
+            </View>
+            <Text style={styles.bodyText}>Registered Phone: {phoneDisplay(occupant?.phone ?? '')}</Text>
+            <Text style={styles.bodyText}>Registered Email: {occupant?.email || 'Not set'}</Text>
+            <Text style={styles.meta}>Phone or email changes require owner verification.</Text>
+            <SecondaryButton label="Request Phone / Email Change" onPress={() => setChangeOpen(true)} />
+          </Card>
+        </View>
+
+        {archives.length > 0 ? (
+          <View style={[styles.stack, styles.archiveGap]}>
+            <View style={styles.row}>
+              <Archive color={theme.muted} size={16} />
+              <Text style={styles.kicker}>Archived Chats (Moved Out Tenants)</Text>
+            </View>
+            {archives.map((entry) => (
+              <Card key={entry.id} style={styles.stack}>
+                <Text style={styles.bold}>
+                  Tenant ID: {entry.occupantId} · {entry.occupantName}
+                </Text>
+                <Text style={styles.meta}>
+                  Archived {formatWhen(entry.archivedAt)} · {entry.messages.length} message(s)
+                </Text>
+                {entry.messages.slice(-2).map((msg) => (
+                  <Text key={msg.id} style={styles.meta}>
+                    {msg.author}: {msg.text}
+                  </Text>
+                ))}
+              </Card>
+            ))}
+          </View>
+        ) : null}
       </ScrollView>
+
+      <Sheet visible={changeOpen} title="Request Phone / Email Change" onClose={() => setChangeOpen(false)}>
+        <Field
+          label="New 10-Digit Mobile Number"
+          value={newPhone}
+          onChangeText={setNewPhone}
+          keyboardType="phone-pad"
+          placeholder="9840011223"
+        />
+        <Field
+          label="New Email Address (Optional)"
+          value={newEmail}
+          onChangeText={setNewEmail}
+          autoCapitalize="none"
+          keyboardType="email-address"
+          placeholder="tenant@email.com"
+        />
+        <Field label="Reason" value={reason} onChangeText={setReason} placeholder="e.g. Lost SIM / Office email update" />
+        <PrimaryButton label="Send Request to Owner" onPress={submitContactChange} />
+      </Sheet>
     </Screen>
   );
 }
 
 const styles = StyleSheet.create({
   header: { backgroundColor: theme.primary, paddingHorizontal: 18, paddingBottom: 16 },
+  headerRow: { flexDirection: 'row', alignItems: 'flex-start', justifyContent: 'space-between', gap: 10 },
+  headerText: { flex: 1 },
+  signOutBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+    borderRadius: 999,
+    backgroundColor: 'rgba(255,255,255,0.16)',
+  },
+  signOutText: { color: '#FFFFFF', fontSize: 12, fontWeight: '700' },
+  greet: { color: '#D6E2F2', fontSize: 12, fontWeight: '600' },
   headerTitle: { color: '#FFFFFF', fontSize: 20, fontWeight: '800' },
   headerSub: { color: '#CBD5E1', fontSize: 12, marginTop: 2 },
   body: { padding: 16, paddingBottom: 90, gap: 14 },
   stack: { gap: 10 },
+  actionGap: { marginTop: 18 },
+  archiveGap: { marginTop: 12 },
   row: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 8 },
   cardTitle: { color: theme.text, fontSize: 18, fontWeight: '700' },
   kicker: { color: theme.primary, fontSize: 12, fontWeight: '700', textTransform: 'uppercase' },
